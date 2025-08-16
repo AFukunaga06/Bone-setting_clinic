@@ -1,0 +1,72 @@
+{
+  "description": "Docker セキュア設定 - 本番環境用",
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "5",
+    "compress": "true"
+  },
+  "live-restore": true,
+  "userland-proxy": false,
+  "no-new-privileges": true,
+  "selinux-enabled": false,
+  "icc": false,
+  "default-ulimits": {
+    "nofile": {
+      "name": "nofile",
+      "hard": 65536,
+      "soft": 65536
+    },
+    "nproc": {
+      "name": "nproc",
+      "hard": 4096,
+      "soft": 4096
+    }
+  },
+  "default-shm-size": "64M",
+  "storage-driver": "overlay2",
+  "storage-opts": [
+    "overlay2.override_kernel_check=true"
+  ],
+  "exec-opts": [
+    "native.cgroupdriver=systemd"
+  ],
+  "insecure-registries": [],
+  "registry-mirrors": [],
+  "max-concurrent-downloads": 3,
+  "max-concurrent-uploads": 3,
+  "shutdown-timeout": 15,
+  "experimental": false,
+  "metrics-addr": "127.0.0.1:9323",
+  "containerd": "/run/containerd/containerd.sock",
+  "containerd-namespace": "moby",
+  "containerd-plugins-namespace": "moby-plugins",
+  "runtimes": {
+    "runc": {
+      "path": "runc"
+    }
+  },
+  "default-runtime": "runc",
+  "seccomp-profile": "/etc/docker/seccomp-default.json",
+  "apparmor-profile": "docker-default",
+  "authorization-plugins": [],
+  "features": {
+    "buildkit": true
+  },
+  "builder": {
+    "gc": {
+      "enabled": true,
+      "defaultKeepStorage": "10GB",
+      "policy": [
+        {
+          "keepStorage": "5GB",
+          "filter": ["unused-for=24h"]
+        },
+        {
+          "keepStorage": "2GB", 
+          "filter": ["unused-for=1h"]
+        }
+      ]
+    }
+  }
+}

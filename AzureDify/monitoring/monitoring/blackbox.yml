@@ -1,0 +1,169 @@
+# ===========================================
+# Blackbox Exporter 設定ファイル
+# ===========================================
+
+modules:
+  # HTTP 2xx レスポンス監視
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+      valid_status_codes: []  # デフォルトは2xx
+      method: GET
+      headers:
+        Host: your-domain.com
+        User-Agent: "Dify-Blackbox-Exporter/1.0"
+      no_follow_redirects: false
+      fail_if_ssl: false
+      fail_if_not_ssl: true
+      tls_config:
+        insecure_skip_verify: false
+        min_version: TLS12
+        max_version: TLS13
+      preferred_ip_protocol: "ip4"
+      ip_protocol_fallback: false
+
+  # HTTP POST 監視（API エンドポイント用）
+  http_post_2xx:
+    prober: http
+    timeout: 10s
+    http:
+      method: POST
+      headers:
+        Content-Type: application/json
+        User-Agent: "Dify-Monitor/1.0"
+      body: '{"health_check": true}'
+      valid_status_codes: [200, 201, 202]
+      fail_if_not_ssl: true
+      tls_config:
+        insecure_skip_verify: false
+
+  # HTTPS 証明書監視
+  ssl_expire:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      headers:
+        User-Agent: "Dify-SSL-Monitor/1.0"
+      fail_if_not_ssl: true
+      tls_config:
+        insecure_skip_verify: false
+        min_version: TLS12
+      preferred_ip_protocol: "ip4"
+
+  # TCP 接続監視
+  tcp_connect:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: "ip4"
+      ip_protocol_fallback: false
+
+  # PostgreSQL 接続監視
+  postgres_connect:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: "ip4"
+      query_response:
+        - expect: "^\\*\\*\\*"  # PostgreSQL startup message
+        - send: "\\x00\\x00\\x00\\x08\\x04\\xd2\\x16\\x2f"  # SSL request
+      tls: false
+
+  # Redis 接続監視
+  redis_connect:
+    prober: tcp
+    timeout: 5s
+    tcp:
+      preferred_ip_protocol: "ip4"
+      query_response:
+        - send: "PING"
+        - expect: "PONG"
+
+  # DNS 解決監視
+  dns_check:
+    prober: dns
+    timeout: 5s
+    dns:
+      query_name: "your-domain.com"
+      query_type: "A"
+      valid_rcodes:
+        - NOERROR
+      validate_answer_rrs:
+        fail_if_matches_regexp:
+          - ".*127\\.0\\.0\\.1"
+        fail_if_not_matches_regexp:
+          - "your-domain\\.com"
+      preferred_ip_protocol: "ip4"
+
+  # ICMP ping 監視
+  icmp:
+    prober: icmp
+    timeout: 5s
+    icmp:
+      preferred_ip_protocol: "ip4"
+      source_ip_address: ""
+      payload_size: 64
+      dont_fragment: false
+
+  # 高度なHTTP監視（認証付き）
+  http_authenticated:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      headers:
+        Authorization: "Bearer YOUR_TOKEN"
+        User-Agent: "Dify-Auth-Monitor/1.0"
+      valid_status_codes: [200]
+      fail_if_ssl: false
+      fail_if_not_ssl: true
+      tls_config:
+        insecure_skip_verify: false
+        min_version: TLS12
+
+  # WebSocket 監視
+  websocket:
+    prober: http
+    timeout: 10s
+    http:
+      method: GET
+      headers:
+        Connection: Upgrade
+        Upgrade: websocket
+        Sec-WebSocket-Key: "dGhlIHNhbXBsZSBub25jZQ=="
+        Sec-WebSocket-Version: "13"
+      valid_status_codes: [101]
+      fail_if_not_ssl: true
+
+  # GraphQL エンドポイント監視
+  graphql_check:
+    prober: http
+    timeout: 10s
+    http:
+      method: POST
+      headers:
+        Content-Type: application/json
+        User-Agent: "Dify-GraphQL-Monitor/1.0"
+      body: '{"query": "query { __typename }"}'
+      valid_status_codes: [200]
+      fail_if_body_not_matches_regexp:
+        - '"data"'
+
+  # ファイルダウンロード監視
+  http_download:
+    prober: http
+    timeout: 30s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      compression: gzip
+      follow_redirects: true
+      preferred_ip_protocol: "ip4"
+      body_size_limit: 1048576  # 1MB
+      fail_if_header_not_matches_regexp:
+        Content-Type: 
+          - "application/.*"
+          - "text/.*"

@@ -1,0 +1,149 @@
+# ===========================================
+# Prometheus 設定ファイル - Dify 監視用
+# ===========================================
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'dify-production'
+    environment: 'azure'
+
+# ルール設定
+rule_files:
+  - "alert_rules.yml"
+  - "recording_rules.yml"
+
+# アラートマネージャー設定
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+          - alertmanager:9093
+
+# スクレイプ設定
+scrape_configs:
+  # Prometheus 自身の監視
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+    scrape_interval: 30s
+    metrics_path: /metrics
+
+  # Node Exporter (システムメトリクス)
+  - job_name: 'node-exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']
+    scrape_interval: 15s
+    metrics_path: /metrics
+
+  # Docker メトリクス
+  - job_name: 'docker'
+    static_configs:
+      - targets: ['host.docker.internal:9323']
+    scrape_interval: 30s
+
+  # cAdvisor (コンテナメトリクス)
+  - job_name: 'cadvisor'
+    static_configs:
+      - targets: ['cadvisor:8080']
+    scrape_interval: 15s
+    metrics_path: /metrics
+
+  # Nginx メトリクス
+  - job_name: 'nginx'
+    static_configs:
+      - targets: ['nginx-exporter:9113']
+    scrape_interval: 15s
+
+  # PostgreSQL メトリクス
+  - job_name: 'postgres'
+    static_configs:
+      - targets: ['postgres-exporter:9187']
+    scrape_interval: 30s
+
+  # Redis メトリクス
+  - job_name: 'redis'
+    static_configs:
+      - targets: ['redis-exporter:9121']
+    scrape_interval: 30s
+
+  # Dify API メトリクス
+  - job_name: 'dify-api'
+    static_configs:
+      - targets: ['api:5001']
+    scrape_interval: 15s
+    metrics_path: /metrics
+    scrape_timeout: 10s
+
+  # Dify Web メトリクス
+  - job_name: 'dify-web'
+    static_configs:
+      - targets: ['web:3000']
+    scrape_interval: 15s
+    metrics_path: /metrics
+    scrape_timeout: 10s
+
+  # Blackbox Exporter (エンドポイント監視)
+  - job_name: 'blackbox-http'
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+        - https://your-domain.com
+        - https://your-domain.com/api/health
+        - https://your-domain.com/health
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # SSL証明書監視
+  - job_name: 'blackbox-ssl'
+    metrics_path: /probe
+    params:
+      module: [ssl_expire]
+    static_configs:
+      - targets:
+        - your-domain.com:443
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  # Azure Monitor 統合
+  - job_name: 'azure-metrics'
+    azure_sd_configs:
+      - subscription_id: ${AZURE_SUBSCRIPTION_ID}
+        tenant_id: ${AZURE_TENANT_ID}
+        client_id: ${AZURE_CLIENT_ID}
+        client_secret: ${AZURE_CLIENT_SECRET}
+        port: 9090
+    relabel_configs:
+      - source_labels: [__meta_azure_machine_name]
+        target_label: instance
+      - source_labels: [__meta_azure_machine_resource_group]
+        target_label: resource_group
+
+# ストレージ設定
+storage:
+  tsdb:
+    path: /prometheus/data
+    retention.time: 30d
+    retention.size: 10GB
+    wal-compression: true
+
+# セキュリティ設定
+web:
+  listen-address: 0.0.0.0:9090
+  enable-lifecycle: true
+  enable-admin-api: false
+  console.templates: /etc/prometheus/consoles
+  console.libraries: /etc/prometheus/console_libraries

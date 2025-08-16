@@ -1,0 +1,692 @@
+# ===========================================
+# Dify ウルトラセキュア Docker Compose 設定
+# 本番環境での最高レベルセキュリティ対応
+# ===========================================
+
+version: '3.8'
+
+x-shared-env: &shared-api-worker-env
+  # セキュリティ強化設定
+  SECRET_KEY: ${SECRET_KEY:-replace-with-strong-secret-key}
+  INIT_PASSWORD: ${INIT_PASSWORD:-}
+  DEPLOY_ENV: PRODUCTION
+  DEBUG: false
+  FLASK_DEBUG: false
+  
+  # API セキュリティ
+  ACCESS_TOKEN_EXPIRE_MINUTES: 30
+  REFRESH_TOKEN_EXPIRE_DAYS: 3
+  APP_MAX_ACTIVE_REQUESTS: 50
+  APP_MAX_EXECUTION_TIME: 180
+  
+  # データベース接続（Azure PostgreSQL）
+  DB_USERNAME: ${DB_USERNAME:-dify}
+  DB_PASSWORD: ${DB_PASSWORD:-}
+  DB_HOST: ${DB_HOST:-db}
+  DB_PORT: ${DB_PORT:-5432}
+  DB_DATABASE: ${DB_DATABASE:-dify}
+  DB_SSL_MODE: require
+  
+  # Redis 接続（Azure Cache for Redis）
+  REDIS_HOST: ${REDIS_HOST:-redis}
+  REDIS_PORT: ${REDIS_PORT:-6379}
+  REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+  REDIS_USE_SSL: ${REDIS_USE_SSL:-true}
+  REDIS_SSL_CERT_REQS: required
+  
+  # Azure Storage 設定
+  STORAGE_TYPE: azure_blob
+  AZURE_BLOB_ACCOUNT_NAME: ${AZURE_BLOB_ACCOUNT_NAME:-}
+  AZURE_BLOB_ACCOUNT_KEY: ${AZURE_BLOB_ACCOUNT_KEY:-}
+  AZURE_BLOB_CONTAINER_NAME: ${AZURE_BLOB_CONTAINER_NAME:-dify-files}
+  AZURE_BLOB_ACCOUNT_URL: ${AZURE_BLOB_ACCOUNT_URL:-}
+  AZURE_BLOB_MAX_CONNECTIONS: 10
+  
+  # CORS セキュリティ（厳格設定）
+  WEB_API_CORS_ALLOW_ORIGINS: ${WEB_API_CORS_ALLOW_ORIGINS:-https://your-domain.com}
+  CONSOLE_CORS_ALLOW_ORIGINS: ${CONSOLE_CORS_ALLOW_ORIGINS:-https://admin.your-domain.com}
+  CORS_ALLOW_CREDENTIALS: false
+  
+  # ファイルアップロード制限（より厳格）
+  UPLOAD_FILE_SIZE_LIMIT: 5
+  UPLOAD_FILE_BATCH_LIMIT: 2
+  UPLOAD_IMAGE_FILE_SIZE_LIMIT: 2
+  UPLOAD_VIDEO_FILE_SIZE_LIMIT: 25
+  UPLOAD_AUDIO_FILE_SIZE_LIMIT: 10
+  ALLOWED_FILE_EXTENSIONS: "pdf,txt,md,docx,xlsx,png,jpg,jpeg"
+  
+  # ログ設定
+  LOG_LEVEL: WARNING
+  LOG_FILE: /app/logs/dify.log
+  LOG_FILE_MAX_SIZE: 50
+  LOG_FILE_BACKUP_COUNT: 20
+  ENABLE_REQUEST_LOGGING: true
+  ENABLE_SECURITY_LOGGING: true
+  
+  # セキュリティ設定（最強化）
+  ALLOW_EMBED: false
+  ALLOW_UNSAFE_DATA_SCHEME: false
+  HTTP_REQUEST_NODE_SSL_VERIFY: true
+  DISABLE_COLLECT_LOGS: true
+  FORCE_HTTPS: true
+  
+  # Vector Store (Weaviate with authentication)
+  VECTOR_STORE: weaviate
+  WEAVIATE_ENDPOINT: ${WEAVIATE_ENDPOINT:-http://weaviate:8080}
+  WEAVIATE_API_KEY: ${WEAVIATE_API_KEY:-}
+  WEAVIATE_TIMEOUT: 30
+  
+  # レート制限
+  RATE_LIMIT_ENABLED: true
+  RATE_LIMIT_REQUESTS_PER_MINUTE: 60
+  RATE_LIMIT_BURST: 10
+  
+  # セッション設定
+  SESSION_TIMEOUT: 3600
+  SESSION_COOKIE_SECURE: true
+  SESSION_COOKIE_HTTPONLY: true
+  SESSION_COOKIE_SAMESITE: Strict
+  
+  # 暗号化設定
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+  HASH_ALGORITHM: pbkdf2_sha256
+  
+  # Azure Monitor 設定
+  ENABLE_OTEL: ${ENABLE_OTEL:-true}
+  OTLP_BASE_ENDPOINT: ${OTLP_BASE_ENDPOINT:-}
+  
+  # Sentry エラー監視
+  SENTRY_DSN: ${SENTRY_DSN:-}
+  API_SENTRY_DSN: ${API_SENTRY_DSN:-}
+
+# 共通セキュリティ設定
+x-security-opts: &security-opts
+  security_opt:
+    - no-new-privileges:true
+    - apparmor:docker-default
+  cap_drop:
+    - ALL
+  cap_add:
+    - CHOWN
+    - SETGID 
+    - SETUID
+  read_only: true
+  tmpfs:
+    - /tmp:noexec,nosuid,nodev,size=100m
+    - /var/tmp:noexec,nosuid,nodev,size=50m
+
+# 共通リソース制限
+x-resource-limits: &resource-limits
+  deploy:
+    resources:
+      limits:
+        memory: 2G
+        cpus: '1.0'
+      reservations:
+        memory: 512M
+        cpus: '0.25'
+  ulimits:
+    nproc: 65535
+    nofile: 65535
+
+services:
+  # API Service
+  api:
+    image: langgenius/dify-api:1.7.0
+    restart: unless-stopped
+    user: "1001:1001"
+    environment:
+      <<: *shared-api-worker-env
+      MODE: api
+      PLUGIN_REMOTE_INSTALL_HOST: ${EXPOSE_PLUGIN_DEBUGGING_HOST:-localhost}
+      PLUGIN_REMOTE_INSTALL_PORT: ${EXPOSE_PLUGIN_DEBUGGING_PORT:-5003}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - app_storage:/app/api/storage:rw,noexec,nosuid,nodev
+      - app_logs:/app/logs:rw,noexec,nosuid,nodev
+      - /tmp/api:/tmp:rw,noexec,nosuid,nodev
+    networks:
+      - dify_internal
+      - dify_external
+    <<: *security-opts
+    <<: *resource-limits
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:5001/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Worker Service
+  worker:
+    image: langgenius/dify-api:1.7.0
+    restart: unless-stopped
+    user: "1002:1002"
+    environment:
+      <<: *shared-api-worker-env
+      MODE: worker
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - app_storage:/app/api/storage:rw,noexec,nosuid,nodev
+      - app_logs:/app/logs:rw,noexec,nosuid,nodev
+      - /tmp/worker:/tmp:rw,noexec,nosuid,nodev
+    networks:
+      - dify_internal
+    <<: *security-opts
+    <<: *resource-limits
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Worker Beat Service
+  worker_beat:
+    image: langgenius/dify-api:1.7.0
+    restart: unless-stopped
+    user: "1003:1003"
+    environment:
+      <<: *shared-api-worker-env
+      MODE: beat
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - /tmp/beat:/tmp:rw,noexec,nosuid,nodev
+    networks:
+      - dify_internal
+    <<: *security-opts
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+        reservations:
+          memory: 128M
+          cpus: '0.1'
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  # Web Service
+  web:
+    image: langgenius/dify-web:1.7.0
+    restart: unless-stopped
+    user: "1004:1004"
+    environment:
+      CONSOLE_API_URL: ${CONSOLE_API_URL:-}
+      APP_API_URL: ${APP_API_URL:-}
+      SENTRY_DSN: ${WEB_SENTRY_DSN:-}
+      NEXT_TELEMETRY_DISABLED: 1
+      TEXT_GENERATION_TIMEOUT_MS: 30000
+      CSP_WHITELIST: ${CSP_WHITELIST:-}
+      ALLOW_EMBED: false
+      ALLOW_UNSAFE_DATA_SCHEME: false
+      NODE_ENV: production
+    volumes:
+      - /tmp/web:/tmp:rw,noexec,nosuid,nodev
+    networks:
+      - dify_external
+    security_opt:
+      - no-new-privileges:true
+      - apparmor:docker-default
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=50m
+      - /var/tmp:noexec,nosuid,nodev,size=25m
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+          cpus: '0.5'
+        reservations:
+          memory: 256M
+          cpus: '0.1'
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # PostgreSQL Database
+  db:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    user: "postgres"
+    environment:
+      POSTGRES_USER: ${DB_USERNAME:-dify}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-}
+      POSTGRES_DB: ${DB_DATABASE:-dify}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=peer"
+      PGDATA: /var/lib/postgresql/data/pgdata
+    command: >
+      postgres 
+      -c max_connections=${POSTGRES_MAX_CONNECTIONS:-100}
+      -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}
+      -c work_mem=${POSTGRES_WORK_MEM:-8MB}
+      -c maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-128MB}
+      -c effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-2GB}
+      -c ssl=on
+      -c ssl_cert_file=/var/lib/postgresql/server.crt
+      -c ssl_key_file=/var/lib/postgresql/server.key
+      -c ssl_min_protocol_version=TLSv1.2
+      -c log_statement=ddl
+      -c log_min_duration_statement=1000
+      -c log_checkpoints=on
+      -c log_connections=on
+      -c log_disconnections=on
+      -c log_lock_waits=on
+    volumes:
+      - db_data:/var/lib/postgresql/data:rw,noexec,nosuid,nodev
+      - ./ssl/postgres:/var/lib/postgresql:ro,noexec,nosuid,nodev
+      - /tmp/postgres:/tmp:rw,noexec,nosuid,nodev
+    networks:
+      - dify_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-dify} -d ${DB_DATABASE:-dify}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    security_opt:
+      - no-new-privileges:true
+      - apparmor:docker-default
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - DAC_OVERRIDE
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+          cpus: '2.0'
+        reservations:
+          memory: 512M
+          cpus: '0.5'
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "10"
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    user: "redis"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    volumes:
+      - redis_data:/data:rw,noexec,nosuid,nodev
+      - ./config/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro,noexec,nosuid,nodev
+      - /tmp/redis:/tmp:rw,noexec,nosuid,nodev
+    command: >
+      redis-server /usr/local/etc/redis/redis.conf
+      --save 900 1
+      --save 300 10
+      --save 60 10000
+      --maxmemory 1gb
+      --maxmemory-policy allkeys-lru
+      --timeout 300
+    networks:
+      - dify_internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "auth", "${REDIS_PASSWORD:-}", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+      - apparmor:docker-default
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=50m
+    deploy:
+      resources:
+        limits:
+          memory: 1.5G
+          cpus: '1.0'
+        reservations:
+          memory: 256M
+          cpus: '0.25'
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  # Weaviate Vector Store
+  weaviate:
+    image: semitechnologies/weaviate:1.19.0
+    restart: unless-stopped
+    user: "weaviate"
+    volumes:
+      - weaviate_data:/var/lib/weaviate:rw,noexec,nosuid,nodev
+      - /tmp/weaviate:/tmp:rw,noexec,nosuid,nodev
+    environment:
+      PERSISTENCE_DATA_PATH: /var/lib/weaviate
+      QUERY_DEFAULTS_LIMIT: 25
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: false
+      DEFAULT_VECTORIZER_MODULE: none
+      CLUSTER_HOSTNAME: node1
+      AUTHENTICATION_APIKEY_ENABLED: true
+      AUTHENTICATION_APIKEY_ALLOWED_KEYS: ${WEAVIATE_API_KEY:-}
+      AUTHENTICATION_APIKEY_USERS: admin@your-domain.com
+      AUTHORIZATION_ADMINLIST_ENABLED: true
+      AUTHORIZATION_ADMINLIST_USERS: admin@your-domain.com
+      LOG_LEVEL: warn
+    networks:
+      - dify_internal
+    security_opt:
+      - no-new-privileges:true
+      - apparmor:docker-default
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=100m
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+          cpus: '1.0'
+        reservations:
+          memory: 512M
+          cpus: '0.25'
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/v1/.well-known/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "25m"
+        max-file: "5"
+
+  # Sandbox Service
+  sandbox:
+    image: langgenius/dify-sandbox:0.2.12
+    restart: unless-stopped
+    user: "sandbox"
+    environment:
+      API_KEY: ${SANDBOX_API_KEY:-}
+      GIN_MODE: release
+      WORKER_TIMEOUT: 10
+      ENABLE_NETWORK: false
+      SANDBOX_PORT: 8194
+      MAX_REQUEST_SIZE: 10485760
+    volumes:
+      - sandbox_data:/dependencies:rw,noexec,nosuid,nodev
+      - /tmp/sandbox:/tmp:rw,noexec,nosuid,nodev
+    networks:
+      - dify_internal
+    security_opt:
+      - no-new-privileges:true
+      - apparmor:docker-default
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=50m
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+        reservations:
+          memory: 128M
+          cpus: '0.1'
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8194/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Nginx Reverse Proxy (ウルトラセキュア設定)
+  nginx:
+    image: nginx:alpine
+    restart: unless-stopped
+    user: "nginx"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx-ultra-secure.conf:/etc/nginx/nginx.conf:ro,noexec,nosuid,nodev
+      - ./nginx/ssl:/etc/nginx/ssl:ro,noexec,nosuid,nodev
+      - /etc/letsencrypt:/etc/letsencrypt:ro,noexec,nosuid,nodev
+      - nginx_logs:/var/log/nginx:rw,noexec,nosuid,nodev
+      - /tmp/nginx:/tmp:rw,noexec,nosuid,nodev
+    depends_on:
+      - api
+      - web
+    networks:
+      - dify_external
+    security_opt:
+      - no-new-privileges:true
+      - apparmor:docker-default
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+      - NET_BIND_SERVICE
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx:noexec,nosuid,nodev,size=100m
+      - /var/run:noexec,nosuid,nodev,size=10m
+      - /tmp:noexec,nosuid,nodev,size=50m
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+        reservations:
+          memory: 128M
+          cpus: '0.1'
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "25m"
+        max-file: "10"
+
+  # Log Aggregator (Fluentd) - セキュア強化
+  fluentd:
+    image: fluent/fluentd:v1.16-1
+    restart: unless-stopped
+    user: "fluent"
+    volumes:
+      - ./config/fluentd/fluent.conf:/fluentd/etc/fluent.conf:ro,noexec,nosuid,nodev
+      - app_logs:/var/log/dify:ro,noexec,nosuid,nodev
+      - nginx_logs:/var/log/nginx:ro,noexec,nosuid,nodev
+      - fluentd_buffer:/var/log/fluentd:rw,noexec,nosuid,nodev
+      - /tmp/fluentd:/tmp:rw,noexec,nosuid,nodev
+    networks:
+      - dify_internal
+    security_opt:
+      - no-new-privileges:true
+      - apparmor:docker-default
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev,size=50m
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+          cpus: '0.5'
+        reservations:
+          memory: 128M
+          cpus: '0.1'
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  # Security Scanner (Trivy) - 定期実行
+  trivy:
+    image: aquasec/trivy:latest
+    restart: "no"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - trivy_cache:/root/.cache/trivy:rw,noexec,nosuid,nodev
+    networks:
+      - dify_internal
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["image", "--exit-code", "1", "--severity", "HIGH,CRITICAL", "langgenius/dify-api:1.7.0"]
+    profiles:
+      - security-scan
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  dify_internal:
+    driver: bridge
+    internal: true
+    enable_ipv6: false
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.20.0.0/16
+          gateway: 172.20.0.1
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+      com.docker.network.bridge.enable_icc: "true"
+      com.docker.network.driver.mtu: "1500"
+  dify_external:
+    driver: bridge
+    enable_ipv6: false
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.21.0.0/16
+          gateway: 172.21.0.1
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "true"
+      com.docker.network.bridge.enable_icc: "true"
+      com.docker.network.driver.mtu: "1500"
+
+volumes:
+  db_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/postgres/data
+  redis_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/redis/data
+  weaviate_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/weaviate/data
+  app_storage:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/app/storage
+  app_logs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/app/logs
+  nginx_logs:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/nginx/logs
+  sandbox_data:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/sandbox/dependencies
+  fluentd_buffer:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/fluentd/buffer
+  trivy_cache:
+    driver: local
+    driver_opts:
+      type: none
+      o: bind,noexec,nosuid,nodev
+      device: ${PWD}/volumes/trivy/cache

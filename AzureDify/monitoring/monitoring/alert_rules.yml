@@ -1,0 +1,299 @@
+# ===========================================
+# Prometheus アラートルール - Dify 監視用
+# ===========================================
+
+groups:
+  # システムリソースアラート
+  - name: system.rules
+    interval: 30s
+    rules:
+      # CPU使用率アラート
+      - alert: HighCPUUsage
+        expr: 100 - (avg by(instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: system
+        annotations:
+          summary: "高CPU使用率を検出"
+          description: "インスタンス {{ $labels.instance }} のCPU使用率が {{ $value }}% です"
+
+      - alert: CriticalCPUUsage
+        expr: 100 - (avg by(instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: system
+        annotations:
+          summary: "クリティカルなCPU使用率"
+          description: "インスタンス {{ $labels.instance }} のCPU使用率が {{ $value }}% で危険レベルです"
+
+      # メモリ使用率アラート
+      - alert: HighMemoryUsage
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          service: system
+        annotations:
+          summary: "高メモリ使用率を検出"
+          description: "インスタンス {{ $labels.instance }} のメモリ使用率が {{ $value }}% です"
+
+      - alert: CriticalMemoryUsage
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: system
+        annotations:
+          summary: "クリティカルなメモリ使用率"
+          description: "インスタンス {{ $labels.instance }} のメモリ使用率が {{ $value }}% で危険レベルです"
+
+      # ディスク使用率アラート
+      - alert: HighDiskUsage
+        expr: (1 - (node_filesystem_avail_bytes{fstype!="tmpfs"} / node_filesystem_size_bytes{fstype!="tmpfs"})) * 100 > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: system
+        annotations:
+          summary: "高ディスク使用率を検出"
+          description: "{{ $labels.instance }} の {{ $labels.mountpoint }} ディスク使用率が {{ $value }}% です"
+
+      - alert: CriticalDiskUsage
+        expr: (1 - (node_filesystem_avail_bytes{fstype!="tmpfs"} / node_filesystem_size_bytes{fstype!="tmpfs"})) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: system
+        annotations:
+          summary: "クリティカルなディスク使用率"
+          description: "{{ $labels.instance }} の {{ $labels.mountpoint }} ディスク使用率が {{ $value }}% で危険レベルです"
+
+      # システム負荷アラート
+      - alert: HighSystemLoad
+        expr: node_load15 / count(count(node_cpu_seconds_total) by (cpu)) by (instance) > 2
+        for: 10m
+        labels:
+          severity: warning
+          service: system
+        annotations:
+          summary: "高システム負荷を検出"
+          description: "インスタンス {{ $labels.instance }} の15分平均負荷が {{ $value }} です"
+
+  # Dockerコンテナアラート
+  - name: docker.rules
+    interval: 30s
+    rules:
+      # コンテナ停止アラート
+      - alert: ContainerDown
+        expr: absent(container_last_seen{name=~"dify_.*"})
+        for: 1m
+        labels:
+          severity: critical
+          service: docker
+        annotations:
+          summary: "Difyコンテナが停止"
+          description: "コンテナ {{ $labels.name }} が停止しています"
+
+      # コンテナ再起動頻発アラート
+      - alert: ContainerRestartingFrequently
+        expr: rate(container_start_time_seconds{name=~"dify_.*"}[15m]) * 60 > 0
+        for: 5m
+        labels:
+          severity: warning
+          service: docker
+        annotations:
+          summary: "コンテナが頻繁に再起動"
+          description: "コンテナ {{ $labels.name }} が頻繁に再起動しています"
+
+      # コンテナメモリ使用率アラート
+      - alert: ContainerHighMemoryUsage
+        expr: (container_memory_usage_bytes{name=~"dify_.*"} / container_spec_memory_limit_bytes{name=~"dify_.*"}) * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+          service: docker
+        annotations:
+          summary: "コンテナの高メモリ使用率"
+          description: "コンテナ {{ $labels.name }} のメモリ使用率が {{ $value }}% です"
+
+      # コンテナCPU使用率アラート
+      - alert: ContainerHighCPUUsage
+        expr: (rate(container_cpu_usage_seconds_total{name=~"dify_.*"}[5m]) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: docker
+        annotations:
+          summary: "コンテナの高CPU使用率"
+          description: "コンテナ {{ $labels.name }} のCPU使用率が {{ $value }}% です"
+
+  # Dify アプリケーションアラート
+  - name: dify.rules
+    interval: 15s
+    rules:
+      # API サービス停止アラート
+      - alert: DifyAPIDown
+        expr: up{job="dify-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: dify-api
+        annotations:
+          summary: "Dify API サービス停止"
+          description: "Dify API サービスが応答していません"
+
+      # Web サービス停止アラート
+      - alert: DifyWebDown
+        expr: up{job="dify-web"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: dify-web
+        annotations:
+          summary: "Dify Web サービス停止"
+          description: "Dify Web サービスが応答していません"
+
+      # 高いHTTPエラー率
+      - alert: HighHTTPErrorRate
+        expr: (sum(rate(nginx_http_requests_total{status=~"5.."}[5m])) / sum(rate(nginx_http_requests_total[5m]))) * 100 > 5
+        for: 5m
+        labels:
+          severity: warning
+          service: nginx
+        annotations:
+          summary: "高いHTTPエラー率を検出"
+          description: "過去5分間のHTTPエラー率が {{ $value }}% です"
+
+      # レスポンス時間アラート
+      - alert: HighResponseTime
+        expr: histogram_quantile(0.95, sum(rate(nginx_http_request_duration_seconds_bucket[5m])) by (le)) > 2
+        for: 5m
+        labels:
+          severity: warning
+          service: nginx
+        annotations:
+          summary: "高いレスポンス時間を検出"
+          description: "95パーセンタイルのレスポンス時間が {{ $value }} 秒です"
+
+  # データベースアラート
+  - name: database.rules
+    interval: 30s
+    rules:
+      # PostgreSQL停止アラート
+      - alert: PostgreSQLDown
+        expr: up{job="postgres"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: postgresql
+        annotations:
+          summary: "PostgreSQL サービス停止"
+          description: "PostgreSQL データベースが応答していません"
+
+      # Redis停止アラート
+      - alert: RedisDown
+        expr: up{job="redis"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: redis
+        annotations:
+          summary: "Redis サービス停止"
+          description: "Redis キャッシュサービスが応答していません"
+
+      # データベース接続数アラート
+      - alert: HighDatabaseConnections
+        expr: pg_stat_activity_count > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: postgresql
+        annotations:
+          summary: "高いデータベース接続数"
+          description: "PostgreSQL接続数が {{ $value }} に達しています"
+
+      # Redis メモリ使用率アラート
+      - alert: RedisHighMemoryUsage
+        expr: (redis_memory_used_bytes / redis_memory_max_bytes) * 100 > 90
+        for: 5m
+        labels:
+          severity: warning
+          service: redis
+        annotations:
+          summary: "Redis高メモリ使用率"
+          description: "Redisメモリ使用率が {{ $value }}% です"
+
+  # セキュリティアラート
+  - name: security.rules
+    interval: 15s
+    rules:
+      # SSL証明書期限切れアラート
+      - alert: SSLCertificateExpiringSoon
+        expr: probe_ssl_earliest_cert_expiry - time() < 86400 * 7
+        for: 1m
+        labels:
+          severity: warning
+          service: ssl
+        annotations:
+          summary: "SSL証明書の期限切れが近い"
+          description: "{{ $labels.instance }} のSSL証明書が7日以内に期限切れになります"
+
+      - alert: SSLCertificateExpired
+        expr: probe_ssl_earliest_cert_expiry - time() <= 0
+        for: 1m
+        labels:
+          severity: critical
+          service: ssl
+        annotations:
+          summary: "SSL証明書が期限切れ"
+          description: "{{ $labels.instance }} のSSL証明書が期限切れです"
+
+      # 不審なトラフィックパターン
+      - alert: UnusualTrafficPattern
+        expr: rate(nginx_http_requests_total[5m]) > 1000
+        for: 2m
+        labels:
+          severity: warning
+          service: security
+        annotations:
+          summary: "異常なトラフィックパターンを検出"
+          description: "過去5分間のリクエスト率が {{ $value }} req/sで異常に高いです"
+
+      # 認証失敗頻発アラート
+      - alert: HighAuthenticationFailures
+        expr: rate(nginx_http_requests_total{status="401"}[5m]) > 10
+        for: 2m
+        labels:
+          severity: warning
+          service: security
+        annotations:
+          summary: "認証失敗が頻発"
+          description: "過去5分間で認証失敗が {{ $value }} 回/秒発生しています"
+
+  # ネットワークアラート
+  - name: network.rules
+    interval: 30s
+    rules:
+      # エンドポイント接続失敗アラート
+      - alert: EndpointDown
+        expr: probe_success == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: endpoint
+        annotations:
+          summary: "エンドポイント接続失敗"
+          description: "{{ $labels.instance }} へのプローブが失敗しています"
+
+      # 高いネットワーク使用率
+      - alert: HighNetworkTraffic
+        expr: rate(node_network_receive_bytes_total[5m]) + rate(node_network_transmit_bytes_total[5m]) > 100000000
+        for: 5m
+        labels:
+          severity: warning
+          service: network
+        annotations:
+          summary: "高いネットワークトラフィック"
+          description: "{{ $labels.instance }} のネットワークトラフィックが {{ $value }} bytes/sです"

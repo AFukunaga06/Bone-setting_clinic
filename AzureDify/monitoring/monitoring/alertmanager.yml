@@ -1,0 +1,227 @@
+# ===========================================
+# Alertmanager 設定ファイル - Dify 監視用
+# ===========================================
+
+global:
+  # SMTP設定
+  smtp_smarthost: '${SMTP_HOST}:${SMTP_PORT}'
+  smtp_from: '${ALERT_EMAIL_FROM}'
+  smtp_auth_username: '${SMTP_USERNAME}'
+  smtp_auth_password: '${SMTP_PASSWORD}'
+  smtp_require_tls: true
+
+# テンプレート
+templates:
+  - '/etc/alertmanager/templates/*.tmpl'
+
+# ルート設定
+route:
+  group_by: ['alertname', 'cluster', 'service']
+  group_wait: 10s
+  group_interval: 10s
+  repeat_interval: 1h
+  receiver: 'default'
+  routes:
+    # Critical アラート - 即座に通知
+    - match:
+        severity: critical
+      receiver: 'critical-alerts'
+      group_wait: 0s
+      repeat_interval: 5m
+
+    # Security アラート - セキュリティチームに通知
+    - match:
+        service: security
+      receiver: 'security-team'
+      group_wait: 0s
+      repeat_interval: 15m
+
+    # Database アラート - DBAチームに通知
+    - match_re:
+        service: postgres|redis
+      receiver: 'database-team'
+      repeat_interval: 30m
+
+    # Docker アラート - インフラチームに通知
+    - match:
+        service: docker
+      receiver: 'infrastructure-team'
+      repeat_interval: 30m
+
+    # SSL証明書アラート - セキュリティチームに通知
+    - match:
+        service: ssl
+      receiver: 'ssl-alerts'
+      repeat_interval: 4h
+
+# 抑制ルール
+inhibit_rules:
+  # Critical アラートが発生している間はWarningを抑制
+  - source_match:
+      severity: 'critical'
+    target_match:
+      severity: 'warning'
+    equal: ['alertname', 'instance']
+
+  # サービス停止時は関連アラートを抑制
+  - source_match:
+      alertname: 'DifyAPIDown'
+    target_match_re:
+      alertname: 'HighHTTPErrorRate|HighResponseTime'
+
+# 受信者設定
+receivers:
+  # デフォルト受信者
+  - name: 'default'
+    email_configs:
+      - to: '${DEFAULT_ALERT_EMAIL}'
+        subject: '[Dify Alert] {{ .GroupLabels.alertname }}'
+        body: |
+          {{ range .Alerts }}
+          Alert: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Labels: {{ range .Labels.SortedPairs }}{{ .Name }}={{ .Value }} {{ end }}
+          Severity: {{ .Labels.severity }}
+          Time: {{ .StartsAt.Format "2006-01-02 15:04:05" }}
+          {{ end }}
+
+  # Critical アラート受信者
+  - name: 'critical-alerts'
+    email_configs:
+      - to: '${CRITICAL_ALERT_EMAIL}'
+        subject: '[CRITICAL] Dify システム障害'
+        body: |
+          🚨 CRITICAL ALERT 🚨
+          
+          {{ range .Alerts }}
+          Alert: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Instance: {{ .Labels.instance }}
+          Service: {{ .Labels.service }}
+          Time: {{ .StartsAt.Format "2006-01-02 15:04:05" }}
+          
+          {{ end }}
+          
+          即座に対応が必要です。
+        headers:
+          Priority: 'high'
+    
+    # Slack通知
+    slack_configs:
+      - api_url: '${SLACK_WEBHOOK_URL}'
+        channel: '#dify-critical-alerts'
+        title: '🚨 Dify Critical Alert'
+        text: |
+          {{ range .Alerts }}
+          *Alert:* {{ .Annotations.summary }}
+          *Description:* {{ .Annotations.description }}
+          *Instance:* {{ .Labels.instance }}
+          *Service:* {{ .Labels.service }}
+          *Time:* {{ .StartsAt.Format "2006-01-02 15:04:05" }}
+          {{ end }}
+        color: 'danger'
+        send_resolved: true
+
+  # セキュリティチーム受信者
+  - name: 'security-team'
+    email_configs:
+      - to: '${SECURITY_TEAM_EMAIL}'
+        subject: '[SECURITY] Dify セキュリティアラート'
+        body: |
+          🔒 SECURITY ALERT 🔒
+          
+          {{ range .Alerts }}
+          Alert: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Instance: {{ .Labels.instance }}
+          Time: {{ .StartsAt.Format "2006-01-02 15:04:05" }}
+          {{ end }}
+          
+          セキュリティチームによる確認が必要です。
+    
+    # Teams通知（セキュリティチーム用）
+    webhook_configs:
+      - url: '${TEAMS_WEBHOOK_URL}'
+        title: 'Dify Security Alert'
+        text: |
+          {{ range .Alerts }}
+          **Alert:** {{ .Annotations.summary }}
+          **Description:** {{ .Annotations.description }}
+          **Instance:** {{ .Labels.instance }}
+          **Time:** {{ .StartsAt.Format "2006-01-02 15:04:05" }}
+          {{ end }}
+
+  # データベースチーム受信者
+  - name: 'database-team'
+    email_configs:
+      - to: '${DBA_TEAM_EMAIL}'
+        subject: '[DATABASE] Dify データベースアラート'
+        body: |
+          🗄️ DATABASE ALERT 🗄️
+          
+          {{ range .Alerts }}
+          Alert: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Service: {{ .Labels.service }}
+          Instance: {{ .Labels.instance }}
+          Time: {{ .StartsAt.Format "2006-01-02 15:04:05" }}
+          {{ end }}
+
+  # インフラチーム受信者
+  - name: 'infrastructure-team'
+    email_configs:
+      - to: '${INFRA_TEAM_EMAIL}'
+        subject: '[INFRASTRUCTURE] Dify インフラアラート'
+        body: |
+          🏗️ INFRASTRUCTURE ALERT 🏗️
+          
+          {{ range .Alerts }}
+          Alert: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Service: {{ .Labels.service }}
+          Instance: {{ .Labels.instance }}
+          Time: {{ .StartsAt.Format "2006-01-02 15:04:05" }}
+          {{ end }}
+
+  # SSL証明書アラート受信者
+  - name: 'ssl-alerts'
+    email_configs:
+      - to: '${SSL_ADMIN_EMAIL}'
+        subject: '[SSL] SSL証明書アラート'
+        body: |
+          🔐 SSL CERTIFICATE ALERT 🔐
+          
+          {{ range .Alerts }}
+          Alert: {{ .Annotations.summary }}
+          Description: {{ .Annotations.description }}
+          Domain: {{ .Labels.instance }}
+          Time: {{ .StartsAt.Format "2006-01-02 15:04:05" }}
+          {{ end }}
+          
+          SSL証明書の更新が必要です。
+
+  # PagerDuty統合（オプション）
+  - name: 'pagerduty'
+    pagerduty_configs:
+      - routing_key: '${PAGERDUTY_INTEGRATION_KEY}'
+        description: 'Dify {{ .GroupLabels.alertname }}'
+        severity: '{{ .CommonLabels.severity }}'
+        details:
+          summary: '{{ range .Alerts }}{{ .Annotations.summary }}{{ end }}'
+          description: '{{ range .Alerts }}{{ .Annotations.description }}{{ end }}'
+          timestamp: '{{ range .Alerts }}{{ .StartsAt }}{{ end }}'
+
+# 通知テストコマンド例：
+# curl -XPOST http://localhost:9093/api/v1/alerts -d '[
+#   {
+#     "labels": {
+#       "alertname": "TestAlert",
+#       "severity": "critical",
+#       "service": "test"
+#     },
+#     "annotations": {
+#       "summary": "テストアラート",
+#       "description": "これはテスト用のアラートです"
+#     }
+#   }
+# ]'
