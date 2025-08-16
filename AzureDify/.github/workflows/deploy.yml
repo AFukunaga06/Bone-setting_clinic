@@ -1,0 +1,219 @@
+name: Deploy to Azure
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Deploy environment'
+        required: true
+        default: 'staging'
+        type: choice
+        options:
+        - staging
+        - production
+
+env:
+  AZURE_RESOURCE_GROUP: dify-production-rg
+  AZURE_LOCATION: japaneast
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      
+    - name: Validate Docker Compose
+      run: |
+        docker-compose -f config/docker-compose.azure.yml config
+        
+    - name: Validate shell scripts
+      run: |
+        find scripts/ -name "*.sh" -exec shellcheck {} \;
+        
+    - name: Test deployment script
+      run: |
+        # ドライランモードでスクリプトをテスト
+        bash -n scripts/deploy-azure.sh
+
+  security-check:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      
+    - name: Run security scan
+      uses: ./.github/workflows/security-scan.yml
+
+  deploy-staging:
+    if: github.ref == 'refs/heads/main' || github.event.inputs.environment == 'staging'
+    needs: [test, security-check]
+    runs-on: ubuntu-latest
+    environment: staging
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS }}
+        
+    - name: Set up environment variables
+      run: |
+        echo "RESOURCE_GROUP=dify-staging-rg" >> $GITHUB_ENV
+        echo "VM_NAME=dify-staging-vm" >> $GITHUB_ENV
+        echo "STORAGE_ACCOUNT=difystaging${{ github.run_number }}" >> $GITHUB_ENV
+        
+    - name: Deploy to staging
+      run: |
+        # リソースグループの作成（存在しない場合）
+        az group create --name $RESOURCE_GROUP --location $AZURE_LOCATION
+        
+        # デプロイスクリプトの実行
+        chmod +x scripts/deploy-azure.sh
+        ./scripts/deploy-azure.sh
+        
+    - name: Health check
+      run: |
+        # デプロイされたアプリケーションのヘルスチェック
+        VM_IP=$(az vm show -d --resource-group $RESOURCE_GROUP --name $VM_NAME --query publicIps -o tsv)
+        
+        # 最大10分間待機
+        for i in {1..60}; do
+          if curl -f -s http://$VM_IP/health; then
+            echo "Health check passed"
+            break
+          fi
+          sleep 10
+        done
+        
+    - name: Run smoke tests
+      run: |
+        VM_IP=$(az vm show -d --resource-group $RESOURCE_GROUP --name $VM_NAME --query publicIps -o tsv)
+        
+        # 基本的なスモークテスト
+        curl -f http://$VM_IP/ || exit 1
+        curl -f http://$VM_IP/api/health || exit 1
+
+  deploy-production:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.environment == 'production'
+    needs: [test, security-check]
+    runs-on: ubuntu-latest
+    environment: production
+    
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+      
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS_PROD }}
+        
+    - name: Set up environment variables
+      run: |
+        echo "RESOURCE_GROUP=dify-production-rg" >> $GITHUB_ENV
+        echo "VM_NAME=dify-production-vm" >> $GITHUB_ENV
+        echo "STORAGE_ACCOUNT=difyproduction${{ github.run_number }}" >> $GITHUB_ENV
+        
+    - name: Create backup before deployment
+      run: |
+        # 既存の本番環境のバックアップ
+        VM_IP=$(az vm show -d --resource-group $RESOURCE_GROUP --name $VM_NAME --query publicIps -o tsv 2>/dev/null || echo "")
+        
+        if [ -n "$VM_IP" ]; then
+          echo "Creating backup before deployment..."
+          ssh -o StrictHostKeyChecking=no azureuser@$VM_IP 'cd /home/azureuser && ./scripts/backup-restore.sh backup'
+        fi
+        
+    - name: Deploy to production
+      run: |
+        # 本番環境デプロイ
+        chmod +x scripts/deploy-azure.sh
+        ./scripts/deploy-azure.sh
+        
+    - name: Configure monitoring
+      run: |
+        # 監視設定
+        chmod +x scripts/setup-monitoring.sh
+        ./scripts/setup-monitoring.sh
+        
+    - name: Health check
+      run: |
+        VM_IP=$(az vm show -d --resource-group $RESOURCE_GROUP --name $VM_NAME --query publicIps -o tsv)
+        
+        # より厳格なヘルスチェック
+        for i in {1..120}; do
+          if curl -f -s http://$VM_IP/health; then
+            echo "Health check passed"
+            break
+          fi
+          
+          if [ $i -eq 120 ]; then
+            echo "Health check failed"
+            exit 1
+          fi
+          
+          sleep 5
+        done
+        
+    - name: Run integration tests
+      run: |
+        VM_IP=$(az vm show -d --resource-group $RESOURCE_GROUP --name $VM_NAME --query publicIps -o tsv)
+        
+        # 統合テストの実行
+        curl -f http://$VM_IP/ || exit 1
+        curl -f http://$VM_IP/api/health || exit 1
+        
+        # API エンドポイントのテスト
+        response=$(curl -s -o /dev/null -w "%{http_code}" http://$VM_IP/api/version)
+        if [ "$response" != "200" ]; then
+          echo "API test failed"
+          exit 1
+        fi
+        
+    - name: Notify deployment success
+      if: success()
+      run: |
+        echo "Deployment to production successful!"
+        # Slack/Teams通知などをここに追加
+        
+    - name: Rollback on failure
+      if: failure()
+      run: |
+        echo "Deployment failed, initiating rollback..."
+        # ロールバック処理をここに実装
+        
+  cleanup:
+    if: always()
+    needs: [deploy-staging, deploy-production]
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS }}
+        
+    - name: Cleanup old resources
+      run: |
+        # 古いリソースのクリーンアップ
+        echo "Cleaning up old resources..."
+        
+        # 7日以上古いリソースグループを削除（staging環境のみ）
+        cutoff_date=$(date -d '7 days ago' '+%Y-%m-%d')
+        
+        az group list --query "[?contains(name, 'dify-staging') && properties.provisioningState=='Succeeded']" -o tsv --query-tsv \
+        | while read -r rg_name; do
+          created_date=$(az group show --name "$rg_name" --query "tags.created" -o tsv 2>/dev/null || echo "")
+          
+          if [ -n "$created_date" ] && [ "$created_date" \< "$cutoff_date" ]; then
+            echo "Deleting old resource group: $rg_name"
+            az group delete --name "$rg_name" --yes --no-wait
+          fi
+        done

@@ -1,0 +1,404 @@
+{
+  "securityPolicies": {
+    "resourceGroup": {
+      "name": "dify-production-rg",
+      "location": "japaneast",
+      "tags": {
+        "Environment": "Production",
+        "Application": "Dify",
+        "SecurityLevel": "High",
+        "Owner": "Security Team"
+      }
+    },
+    "networkSecurity": {
+      "virtualNetwork": {
+        "name": "dify-vnet",
+        "addressSpace": "10.0.0.0/16",
+        "subnets": [
+          {
+            "name": "dify-app-subnet",
+            "addressPrefix": "10.0.1.0/24",
+            "networkSecurityGroup": "dify-app-nsg"
+          },
+          {
+            "name": "dify-db-subnet", 
+            "addressPrefix": "10.0.2.0/24",
+            "networkSecurityGroup": "dify-db-nsg"
+          },
+          {
+            "name": "dify-management-subnet",
+            "addressPrefix": "10.0.3.0/24",
+            "networkSecurityGroup": "dify-mgmt-nsg"
+          }
+        ]
+      },
+      "networkSecurityGroups": [
+        {
+          "name": "dify-app-nsg",
+          "rules": [
+            {
+              "name": "AllowHTTPS",
+              "priority": 1000,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "443",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*"
+            },
+            {
+              "name": "AllowHTTPRedirect",
+              "priority": 1010,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "80",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*"
+            },
+            {
+              "name": "DenyAllInbound",
+              "priority": 4000,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "*",
+              "sourcePortRange": "*",
+              "destinationPortRange": "*",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*"
+            }
+          ]
+        },
+        {
+          "name": "dify-db-nsg",
+          "rules": [
+            {
+              "name": "AllowAppSubnetPostgreSQL",
+              "priority": 1000,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "5432",
+              "sourceAddressPrefix": "10.0.1.0/24",
+              "destinationAddressPrefix": "*"
+            },
+            {
+              "name": "AllowAppSubnetRedis",
+              "priority": 1010,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "6379",
+              "sourceAddressPrefix": "10.0.1.0/24",
+              "destinationAddressPrefix": "*"
+            },
+            {
+              "name": "DenyAllInbound",
+              "priority": 4000,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "*",
+              "sourcePortRange": "*",
+              "destinationPortRange": "*",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*"
+            }
+          ]
+        },
+        {
+          "name": "dify-mgmt-nsg",
+          "rules": [
+            {
+              "name": "AllowSSHFromSpecificIP",
+              "priority": 1000,
+              "direction": "Inbound",
+              "access": "Allow",
+              "protocol": "Tcp",
+              "sourcePortRange": "*",
+              "destinationPortRange": "22",
+              "sourceAddressPrefix": "YOUR_MANAGEMENT_IP_RANGE",
+              "destinationAddressPrefix": "*"
+            },
+            {
+              "name": "DenyAllInbound",
+              "priority": 4000,
+              "direction": "Inbound",
+              "access": "Deny",
+              "protocol": "*",
+              "sourcePortRange": "*",
+              "destinationPortRange": "*",
+              "sourceAddressPrefix": "*",
+              "destinationAddressPrefix": "*"
+            }
+          ]
+        }
+      ]
+    },
+    "storageAccount": {
+      "name": "difysecurestorage",
+      "sku": "Standard_LRS",
+      "tier": "Standard",
+      "encryption": {
+        "services": {
+          "blob": {
+            "enabled": true
+          },
+          "file": {
+            "enabled": true
+          }
+        },
+        "keySource": "Microsoft.Storage"
+      },
+      "httpsOnly": true,
+      "minimumTlsVersion": "TLS1_2",
+      "allowBlobPublicAccess": false,
+      "networkAcls": {
+        "defaultAction": "Deny",
+        "virtualNetworkRules": [
+          {
+            "id": "/subscriptions/{subscription-id}/resourceGroups/dify-production-rg/providers/Microsoft.Network/virtualNetworks/dify-vnet/subnets/dify-app-subnet"
+          }
+        ]
+      }
+    },
+    "keyVault": {
+      "name": "dify-keyvault",
+      "sku": "standard",
+      "properties": {
+        "enabledForDiskEncryption": false,
+        "enabledForDeployment": false,
+        "enabledForTemplateDeployment": false,
+        "enableRbacAuthorization": true,
+        "enableSoftDelete": true,
+        "softDeleteRetentionInDays": 90,
+        "enablePurgeProtection": true
+      },
+      "networkAcls": {
+        "defaultAction": "Deny",
+        "virtualNetworkRules": [
+          {
+            "id": "/subscriptions/{subscription-id}/resourceGroups/dify-production-rg/providers/Microsoft.Network/virtualNetworks/dify-vnet/subnets/dify-app-subnet"
+          }
+        ]
+      }
+    },
+    "virtualMachine": {
+      "name": "dify-vm",
+      "size": "Standard_D4s_v3",
+      "operatingSystem": "Ubuntu 22.04 LTS",
+      "storageProfile": {
+        "osDisk": {
+          "size": 128,
+          "storageAccountType": "Premium_LRS",
+          "encryption": {
+            "type": "EncryptionAtRestWithPlatformKey"
+          }
+        }
+      },
+      "securityProfile": {
+        "encryptionAtHost": true
+      },
+      "identity": {
+        "type": "SystemAssigned"
+      }
+    },
+    "logAnalytics": {
+      "name": "dify-logs",
+      "sku": "PerGB2018",
+      "retentionInDays": 90
+    },
+    "securityCenter": {
+      "pricingTier": "Standard",
+      "contactEmail": "security@your-domain.com",
+      "contactPhone": "+81-XX-XXXX-XXXX",
+      "alertNotifications": "On",
+      "alertsToAdmins": "On"
+    },
+    "backup": {
+      "recoveryServicesVault": {
+        "name": "dify-backup-vault",
+        "sku": "Standard"
+      },
+      "backupPolicy": {
+        "name": "dify-daily-backup",
+        "schedule": {
+          "scheduleRunFrequency": "Daily",
+          "scheduleRunTimes": ["02:00"]
+        },
+        "retentionPolicy": {
+          "dailySchedule": {
+            "retentionTimes": ["02:00"],
+            "retentionDuration": {
+              "count": 30,
+              "durationType": "Days"
+            }
+          },
+          "weeklySchedule": {
+            "retentionTimes": ["02:00"],
+            "retentionDuration": {
+              "count": 12,
+              "durationType": "Weeks"
+            },
+            "daysOfTheWeek": ["Sunday"]
+          },
+          "monthlySchedule": {
+            "retentionTimes": ["02:00"],
+            "retentionDuration": {
+              "count": 12,
+              "durationType": "Months"
+            },
+            "retentionScheduleFormatType": "Weekly",
+            "retentionScheduleWeekly": {
+              "daysOfTheWeek": ["Sunday"],
+              "weeksOfTheMonth": ["First"]
+            }
+          }
+        }
+      }
+    },
+    "monitoring": {
+      "applicationInsights": {
+        "name": "dify-app-insights",
+        "applicationType": "web"
+      },
+      "alertRules": [
+        {
+          "name": "High CPU Usage",
+          "description": "Alert when CPU usage exceeds 80%",
+          "metricName": "Percentage CPU",
+          "operator": "GreaterThan",
+          "threshold": 80,
+          "timeAggregation": "Average",
+          "windowSize": "PT5M",
+          "evaluationFrequency": "PT1M"
+        },
+        {
+          "name": "High Memory Usage",
+          "description": "Alert when memory usage exceeds 85%",
+          "metricName": "Available Memory Bytes",
+          "operator": "LessThan",
+          "threshold": 1073741824,
+          "timeAggregation": "Average",
+          "windowSize": "PT5M",
+          "evaluationFrequency": "PT1M"
+        },
+        {
+          "name": "Failed Login Attempts",
+          "description": "Alert on multiple failed login attempts",
+          "signalType": "Log",
+          "query": "SecurityEvent | where EventID == 4625 | summarize count() by bin(TimeGenerated, 5m) | where count_ > 10"
+        }
+      ]
+    },
+    "compliance": {
+      "policies": [
+        {
+          "name": "Require HTTPS for storage accounts",
+          "policyDefinitionId": "/providers/Microsoft.Authorization/policyDefinitions/404c3081-a854-4457-ae30-26a93ef643f9"
+        },
+        {
+          "name": "Require encryption in transit",
+          "policyDefinitionId": "/providers/Microsoft.Authorization/policyDefinitions/4733ea7b-a883-42fe-8cac-97454c2a9e4a"
+        },
+        {
+          "name": "Require managed identity for VMs",
+          "policyDefinitionId": "/providers/Microsoft.Authorization/policyDefinitions/32133d9f-b394-4c24-b60d-4cd637c2b1fc"
+        }
+      ]
+    },
+    "accessControl": {
+      "roleAssignments": [
+        {
+          "principalType": "User",
+          "roleDefinitionName": "Owner",
+          "scope": "/subscriptions/{subscription-id}/resourceGroups/dify-production-rg",
+          "description": "Full access for administrators"
+        },
+        {
+          "principalType": "User", 
+          "roleDefinitionName": "Contributor",
+          "scope": "/subscriptions/{subscription-id}/resourceGroups/dify-production-rg",
+          "description": "Deployment access for DevOps team"
+        },
+        {
+          "principalType": "User",
+          "roleDefinitionName": "Reader",
+          "scope": "/subscriptions/{subscription-id}/resourceGroups/dify-production-rg",
+          "description": "Read-only access for support team"
+        },
+        {
+          "principalType": "ServicePrincipal",
+          "roleDefinitionName": "Key Vault Secrets User",
+          "scope": "/subscriptions/{subscription-id}/resourceGroups/dify-production-rg/providers/Microsoft.KeyVault/vaults/dify-keyvault",
+          "description": "Allow VM to read secrets"
+        }
+      ]
+    },
+    "securityBaseline": {
+      "windowsSecurityBaseline": "Not Applicable",
+      "linuxSecurityBaseline": {
+        "version": "20.04",
+        "configurations": [
+          {
+            "setting": "Automatic Updates",
+            "value": "Enabled"
+          },
+          {
+            "setting": "SSH PermitRootLogin",
+            "value": "no"
+          },
+          {
+            "setting": "SSH PasswordAuthentication",
+            "value": "no"
+          },
+          {
+            "setting": "Firewall",
+            "value": "ufw enabled"
+          },
+          {
+            "setting": "Fail2Ban",
+            "value": "Enabled"
+          }
+        ]
+      }
+    },
+    "incidentResponse": {
+      "playbooks": [
+        {
+          "name": "Suspicious Login Activity",
+          "triggers": ["Multiple failed login attempts", "Login from unusual location"],
+          "actions": [
+            "Disable affected user account",
+            "Force password reset",
+            "Notify security team",
+            "Review access logs"
+          ]
+        },
+        {
+          "name": "Data Breach Response",
+          "triggers": ["Unauthorized data access", "Data exfiltration detected"],
+          "actions": [
+            "Isolate affected systems",
+            "Preserve evidence",
+            "Notify stakeholders",
+            "Initiate forensic investigation"
+          ]
+        },
+        {
+          "name": "Malware Detection",
+          "triggers": ["Antivirus alert", "Suspicious process activity"],
+          "actions": [
+            "Quarantine affected system",
+            "Run full system scan",
+            "Update antivirus definitions",
+            "Monitor network traffic"
+          ]
+        }
+      ]
+    }
+  }
+}
