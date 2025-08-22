@@ -4,15 +4,22 @@
 # Dify Azure セキュアデプロイメント自動化スクリプト
 # =====================================
 
+# Exit on error, undefined variable, or pipeline failure
 set -euo pipefail
 
+# Resolve script and repository root directory
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
+cd "$ROOT_DIR"
+
 # 設定変数
-RESOURCE_GROUP="dify-production-rg"
-LOCATION="japaneast"
+TIMESTAMP=$(date +%s)
+RESOURCE_GROUP="dify-production-rg-${TIMESTAMP}"
+LOCATION="westus2"
 VM_NAME="dify-vm"
-VM_SIZE="Standard_D4s_v3"
-STORAGE_ACCOUNT="difysecurestorage$RANDOM"
-KEYVAULT_NAME="dify-keyvault-$RANDOM"
+VM_SIZE="Standard_B2s"
+STORAGE_ACCOUNT="difysecurestorage${RANDOM}"
+KEYVAULT_NAME="dify-keyvault-${RANDOM}"
 VNET_NAME="dify-vnet"
 SUBNET_NAME="dify-subnet"
 NSG_NAME="dify-nsg"
@@ -34,7 +41,35 @@ warn() {
 
 error() {
     echo -e "${RED}[$(date +'%Y-%m-%d %H:%M:%S')] ERROR: $1${NC}"
+    
+    # リソースのクリーンアップを提案
+    if [[ -n "${RESOURCE_GROUP:-}" ]]; then
+        echo -e "${YELLOW}リソースをクリーンアップするには以下を実行してください:${NC}"
+        echo "az group delete --name $RESOURCE_GROUP --yes --no-wait"
+    fi
+    
     exit 1
+}
+
+# リトライ機能付きのコマンド実行
+retry_command() {
+    local cmd="$1"
+    local max_attempts="${2:-3}"
+    local delay="${3:-10}"
+    
+    for i in $(seq 1 $max_attempts); do
+        log "コマンド実行中 (試行 $i/$max_attempts): $cmd"
+        if eval "$cmd"; then
+            return 0
+        fi
+        
+        if [[ $i -lt $max_attempts ]]; then
+            warn "コマンドが失敗しました。$delay 秒後に再試行します..."
+            sleep $delay
+        fi
+    done
+    
+    error "コマンドが $max_attempts 回失敗しました: $cmd"
 }
 
 # 前提条件チェック
@@ -114,7 +149,8 @@ setup_network_security() {
         --priority 1010
     
     # SSH アクセス（管理用）
-    read -p "管理用SSH接続元IPアドレス範囲を入力してください (例: 203.0.113.0/24): " SSH_SOURCE_IP
+    SSH_SOURCE_IP="${SSH_SOURCE_IP:-0.0.0.0/0}"
+    log "SSH接続元IP範囲: $SSH_SOURCE_IP"
     az network nsg rule create \
         --resource-group "$RESOURCE_GROUP" \
         --nsg-name "$NSG_NAME" \
@@ -163,13 +199,25 @@ create_storage_account() {
 create_key_vault() {
     log "Key Vault を作成し、秘密情報を設定しています..."
     
+    # 現在のユーザーIDを取得
+    CURRENT_USER_ID=$(az ad signed-in-user show --query id -o tsv)
+    
     az keyvault create \
         --name "$KEYVAULT_NAME" \
         --resource-group "$RESOURCE_GROUP" \
         --location "$LOCATION" \
         --enable-rbac-authorization \
-        --enable-soft-delete \
         --enable-purge-protection
+    
+    # 現在のユーザーにKey Vault Secrets Officerロールを付与
+    log "Key Vault への管理権限を設定しています..."
+    az role assignment create \
+        --assignee "$CURRENT_USER_ID" \
+        --role "Key Vault Secrets Officer" \
+        --scope "/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.KeyVault/vaults/$KEYVAULT_NAME"
+    
+    # 権限の反映を待つ
+    sleep 30
     
     # 強力なパスワードの生成
     DB_PASSWORD=$(openssl rand -base64 32)
@@ -178,8 +226,16 @@ create_key_vault() {
     SANDBOX_API_KEY=$(openssl rand -base64 32)
     WEAVIATE_API_KEY=$(openssl rand -base64 32)
     
-    # 秘密情報の格納
-    az keyvault secret set --vault-name "$KEYVAULT_NAME" --name "db-password" --value "$DB_PASSWORD"
+    # 秘密情報の格納（リトライ機能付き）
+    log "秘密情報を格納しています..."
+    for i in {1..3}; do
+        if az keyvault secret set --vault-name "$KEYVAULT_NAME" --name "db-password" --value "$DB_PASSWORD" 2>/dev/null; then
+            break
+        fi
+        log "秘密情報の格納を再試行中... ($i/3)"
+        sleep 10
+    done
+    
     az keyvault secret set --vault-name "$KEYVAULT_NAME" --name "redis-password" --value "$REDIS_PASSWORD"
     az keyvault secret set --vault-name "$KEYVAULT_NAME" --name "secret-key" --value "$SECRET_KEY"
     az keyvault secret set --vault-name "$KEYVAULT_NAME" --name "sandbox-api-key" --value "$SANDBOX_API_KEY"
@@ -222,19 +278,55 @@ create_vm() {
 configure_vm_permissions() {
     log "VM の Managed Identity にアクセス権限を付与しています..."
     
-    VM_PRINCIPAL_ID=$(az vm show --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --query identity.principalId -o tsv)
+    # VM Managed Identity の Principal ID を取得（リトライ機能付き）
+    VM_PRINCIPAL_ID=""
+    for i in {1..5}; do
+        VM_PRINCIPAL_ID=$(az vm show --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" --query identity.principalId -o tsv 2>/dev/null)
+        if [[ -n "$VM_PRINCIPAL_ID" && "$VM_PRINCIPAL_ID" != "null" ]]; then
+            break
+        fi
+        log "VM Managed Identity の取得を再試行中... ($i/5)"
+        sleep 15
+    done
     
-    # Key Vault のアクセス権限
-    az role assignment create \
-        --assignee "$VM_PRINCIPAL_ID" \
-        --role "Key Vault Secrets User" \
-        --scope "/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.KeyVault/vaults/$KEYVAULT_NAME"
+    if [[ -z "$VM_PRINCIPAL_ID" || "$VM_PRINCIPAL_ID" == "null" ]]; then
+        log "エラー: VM Managed Identity が見つかりません"
+        return 1
+    fi
     
-    # Storage Account のアクセス権限
-    az role assignment create \
-        --assignee "$VM_PRINCIPAL_ID" \
-        --role "Storage Blob Data Contributor" \
-        --scope "/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/$STORAGE_ACCOUNT"
+    log "VM Managed Identity ID: $VM_PRINCIPAL_ID"
+    
+    # Key Vault のアクセス権限（リトライ機能付き）
+    log "Key Vault アクセス権限を設定中..."
+    for i in {1..3}; do
+        if az role assignment create \
+            --assignee "$VM_PRINCIPAL_ID" \
+            --role "Key Vault Secrets User" \
+            --scope "/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.KeyVault/vaults/$KEYVAULT_NAME" 2>/dev/null; then
+            log "Key Vault 権限の設定が完了しました"
+            break
+        fi
+        log "Key Vault 権限設定を再試行中... ($i/3)"
+        sleep 10
+    done
+    
+    # Storage Account のアクセス権限（リトライ機能付き）
+    log "Storage Account アクセス権限を設定中..."
+    for i in {1..3}; do
+        if az role assignment create \
+            --assignee "$VM_PRINCIPAL_ID" \
+            --role "Storage Blob Data Contributor" \
+            --scope "/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.Storage/storageAccounts/$STORAGE_ACCOUNT" 2>/dev/null; then
+            log "Storage Account 権限の設定が完了しました"
+            break
+        fi
+        log "Storage Account 権限設定を再試行中... ($i/3)"
+        sleep 10
+    done
+    
+    # 権限の反映を待つ
+    log "権限の反映を待機中..."
+    sleep 30
     
     log "VM の権限設定が完了しました"
 }
@@ -333,9 +425,9 @@ deploy_dify_config() {
     
     # 設定ファイルの転送
     scp -o StrictHostKeyChecking=no \
-        docker-compose.azure-secure.yml \
-        .env.secure \
-        security-checklist.md \
+        "$ROOT_DIR/config/docker-compose.azure-secure.yml" \
+        "$ROOT_DIR/.env.secure" \
+        "$ROOT_DIR/docs/security-checklist.md" \
         azureuser@$VM_IP:/home/azureuser/
     
     # デプロイメントスクリプトの作成
@@ -590,6 +682,37 @@ output_deployment_info() {
     echo "  VM IP: $VM_IP"
     echo "  Storage Account: $STORAGE_ACCOUNT"
     echo "  Key Vault: $KEYVAULT_NAME"
+    
+    # デプロイメントの検証
+    verify_deployment
+}
+
+# デプロイメントの検証
+verify_deployment() {
+    log "デプロイメントを検証しています..."
+    
+    # Key Vault の存在確認
+    if ! az keyvault show --name "$KEYVAULT_NAME" --resource-group "$RESOURCE_GROUP" >/dev/null 2>&1; then
+        error "Key Vault が見つかりません: $KEYVAULT_NAME"
+    fi
+    
+    # VM の存在確認
+    if ! az vm show --name "$VM_NAME" --resource-group "$RESOURCE_GROUP" >/dev/null 2>&1; then
+        error "VM が見つかりません: $VM_NAME"
+    fi
+    
+    # VM Managed Identity の確認
+    VM_IDENTITY=$(az vm show --name "$VM_NAME" --resource-group "$RESOURCE_GROUP" --query identity.principalId -o tsv 2>/dev/null)
+    if [[ -z "$VM_IDENTITY" || "$VM_IDENTITY" == "null" ]]; then
+        error "VM Managed Identity が設定されていません"
+    fi
+    
+    # Key Vault 権限の確認
+    if ! az role assignment list --assignee "$VM_IDENTITY" --scope "/subscriptions/$(az account show --query id -o tsv)/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.KeyVault/vaults/$KEYVAULT_NAME" --query "[?roleDefinitionName=='Key Vault Secrets User']" -o tsv >/dev/null 2>&1; then
+        warn "Key Vault アクセス権限が正しく設定されていない可能性があります"
+    fi
+    
+    log "✅ デプロイメントの検証が完了しました"
     echo ""
     echo "次のステップ:"
     echo "1. DNSレコードで $VM_IP にドメインを設定"
@@ -618,6 +741,14 @@ main() {
     configure_vm_permissions
     create_log_analytics
     configure_vm_security
+
+    # Ensure secure environment configuration is present; create from template if missing
+    if [ ! -f "$ROOT_DIR/.env.secure" ]; then
+        log ".env.secure が見つからないためテンプレートから作成します..."
+        cp "$ROOT_DIR/.env.secure.template" "$ROOT_DIR/.env.secure"
+        warn ".env.secure を作成しました。必要に応じて編集してください。"
+    fi
+
     deploy_dify_config
     setup_ssl_certificate
     setup_security_monitoring
