@@ -1,0 +1,170 @@
+version: '3.8'
+
+services:
+  # Nginx - HTTPS termination and reverse proxy
+  nginx:
+    image: nginx:alpine
+    container_name: dify-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/dify.conf:/etc/nginx/conf.d/dify.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - web
+    restart: unless-stopped
+    networks:
+      - dify
+
+  # The Dify API service
+  api:
+    image: langgenius/dify-api:0.6.16
+    restart: always
+    environment:
+      - MODE=api
+      - LOG_LEVEL=INFO
+      - SECRET_KEY=sk-9f73s3ljTXVcMT3Blb3ljTqLKfc
+      - APP_WEB_URL=${APP_WEB_URL:-http://localhost:3000}
+      - CONSOLE_WEB_URL=${CONSOLE_WEB_URL:-http://localhost:3000}
+      - API_URL=${API_URL:-http://localhost:5001}
+      - CONSOLE_API_URL=${CONSOLE_API_URL:-http://localhost:5001}
+      # PostgreSQL
+      - DB_USERNAME=postgres
+      - DB_PASSWORD=difyai123456
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_DATABASE=dify
+      # Redis
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=difyai123456
+      - REDIS_DB=0
+      # Celery
+      - CELERY_BROKER_URL=redis://:difyai123456@redis:6379/1
+      - BROKER_USE_SSL=false
+      # Storage
+      - STORAGE_TYPE=local
+      - STORAGE_LOCAL_PATH=storage
+      # Vector
+      - VECTOR_STORE=weaviate
+      - WEAVIATE_ENDPOINT=http://weaviate:8080
+    depends_on:
+      - db
+      - redis
+      - weaviate
+    volumes:
+      - ./volumes/app/storage:/app/api/storage
+    networks:
+      - dify
+
+  # The Dify worker service for async tasks
+  worker:
+    image: langgenius/dify-api:0.6.16
+    restart: always
+    environment:
+      - MODE=worker
+      - LOG_LEVEL=INFO
+      - SECRET_KEY=sk-9f73s3ljTXVcMT3Blb3ljTqLKfc
+      # PostgreSQL
+      - DB_USERNAME=postgres
+      - DB_PASSWORD=difyai123456
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_DATABASE=dify
+      # Redis
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD=difyai123456
+      - REDIS_DB=0
+      # Celery
+      - CELERY_BROKER_URL=redis://:difyai123456@redis:6379/1
+      - BROKER_USE_SSL=false
+      # Storage
+      - STORAGE_TYPE=local
+      - STORAGE_LOCAL_PATH=storage
+      # Vector
+      - VECTOR_STORE=weaviate
+      - WEAVIATE_ENDPOINT=http://weaviate:8080
+    depends_on:
+      - db
+      - redis
+      - weaviate
+    volumes:
+      - ./volumes/app/storage:/app/api/storage
+    networks:
+      - dify
+
+  # The Dify web service
+  web:
+    image: langgenius/dify-web:0.6.16
+    restart: always
+    environment:
+      - CONSOLE_API_URL=${CONSOLE_API_URL:-http://localhost:5001}
+      - APP_API_URL=${APP_API_URL:-http://localhost:5001}
+    depends_on:
+      - api
+    networks:
+      - dify
+
+  # PostgreSQL database
+  db:
+    image: postgres:15-alpine
+    restart: always
+    environment:
+      - PGUSER=postgres
+      - POSTGRES_PASSWORD=difyai123456
+      - POSTGRES_DB=dify
+    volumes:
+      - ./volumes/db/data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks:
+      - dify
+
+  # Redis cache
+  redis:
+    image: redis:6-alpine
+    restart: always
+    command: redis-server --requirepass difyai123456
+    volumes:
+      - ./volumes/redis/data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    networks:
+      - dify
+
+  # Weaviate vector database
+  weaviate:
+    image: semitechnologies/weaviate:1.19.0
+    restart: always
+    volumes:
+      - ./volumes/weaviate:/var/lib/weaviate
+    environment:
+      - QUERY_DEFAULTS_LIMIT=25
+      - AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=true
+      - PERSISTENCE_DATA_PATH='/var/lib/weaviate'
+      - DEFAULT_VECTORIZER_MODULE='none'
+      - CLUSTER_HOSTNAME='node1'
+    networks:
+      - dify
+
+  # SSRF Proxy for security
+  ssrf_proxy:
+    image: ubuntu/squid:latest
+    restart: always
+    volumes:
+      - ./ssrf_proxy/squid.conf:/etc/squid/squid.conf
+    networks:
+      - dify
+
+networks:
+  dify:
+    driver: bridge

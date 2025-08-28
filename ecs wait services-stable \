@@ -1,0 +1,90 @@
+{
+    "service": {
+        "serviceArn": "arn:aws:ecs:ap-northeast-1:006246517458:service/sample-app-prod-cluster/sample-app-prod-svc",
+        "serviceName": "sample-app-prod-svc",
+        "clusterArn": "arn:aws:ecs:ap-northeast-1:006246517458:cluster/sample-app-prod-cluster",
+        "loadBalancers": [
+            {
+                "targetGroupArn": "arn:aws:elasticloadbalancing:ap-northeast-1:006246517458:targetgroup/sample-app-prod-tg/f79e66e316ca4d94",
+                "containerName": "app",
+                "containerPort": 80
+            }
+        ],
+        "serviceRegistries": [],
+        "status": "ACTIVE",
+        "desiredCount": 1,
+        "runningCount": 0,
+        "pendingCount": 0,
+        "launchType": "FARGATE",
+        "platformVersion": "LATEST",
+        "platformFamily": "Linux",
+        "taskDefinition": "arn:aws:ecs:ap-northeast-1:006246517458:task-definition/sample-app-prod-task:1",
+        "deploymentConfiguration": {
+            "deploymentCircuitBreaker": {
+                "enable": false,
+                "rollback": false
+            },
+            "maximumPercent": 200,
+            "minimumHealthyPercent": 100,
+            "strategy": "ROLLING",
+            "bakeTimeInMinutes": 0
+        },
+        "deployments": [
+            {
+                "id": "ecs-svc/3550808536322414828",
+                "status": "PRIMARY",
+                "taskDefinition": "arn:aws:ecs:ap-northeast-1:006246517458:task-definition/sample-app-prod-task:1",
+                "desiredCount": 0,
+                "pendingCount": 0,
+                "runningCount": 0,
+                "failedTasks": 0,
+                "createdAt": "2025-08-19T13:16:05.831000+09:00",
+                "updatedAt": "2025-08-19T13:16:05.831000+09:00",
+                "launchType": "FARGATE",
+                "platformVersion": "1.4.0",
+                "platformFamily": "Linux",
+                "networkConfiguration": {
+                    "awsvpcConfiguration": {
+                        "subnets": [
+                            "subnet-03d11bf1953c27aab",
+                            "subnet-0fb5f90aa68a8003e"
+                        ],
+                        "securityGroups": [
+                            "sg-01070e9aad7d6da65"
+                        ],
+                        "assignPublicIp": "DISABLED"
+                    }
+                },
+                "rolloutState": "IN_PROGRESS",
+                "rolloutStateReason": "ECS deployment ecs-svc/3550808536322414828 in progress."
+            }
+        ],
+        "roleArn": "arn:aws:iam::006246517458:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS",
+        "events": [],
+        "createdAt": "2025-08-19T13:16:05.831000+09:00",
+        "placementConstraints": [],
+        "placementStrategy": [],
+        "networkConfiguration": {
+            "awsvpcConfiguration": {
+                "subnets": [
+                    "subnet-03d11bf1953c27aab",
+                    "subnet-0fb5f90aa68a8003e"
+                ],
+                "securityGroups": [
+                    "sg-01070e9aad7d6da65"
+                ],
+                "assignPublicIp": "DISABLED"
+            }
+        },
+        "healthCheckGracePeriodSeconds": 0,
+        "schedulingStrategy": "REPLICA",
+        "deploymentController": {
+            "type": "ECS"
+        },
+        "createdBy": "arn:aws:iam::006246517458:root",
+        "enableECSManagedTags": false,
+        "propagateTags": "NONE",
+        "enableExecuteCommand": false,
+        "availabilityZoneRebalancing": "DISABLED"
+    }
+}

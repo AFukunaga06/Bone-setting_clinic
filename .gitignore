@@ -1,0 +1,14 @@
+claude_sample/
+codex-test/
+.env*
+.ssh/
+.aws/
+.azure/
+*.pem
+*.key
+*.pfx
+*.crt
+*.json
+volumes/
+certs/
+snap/
