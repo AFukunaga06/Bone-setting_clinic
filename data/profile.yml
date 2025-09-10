@@ -1,0 +1,13 @@
+store:
+  name: ABC整体院
+  address: 横浜市港南区◯◯1-2-3（◯◯駅 徒歩5分）
+  hours: 平日9:00〜18:00（最終受付17:30）／土日祝休み
+  phone: 045-000-0000
+  website: https://example.com
+  price: 初回3,000円／通常5,000円〜
+  insurance: 保険適応あり
+  reservation: LINEで「予約」と送信→希望日時を返信ください。折り返し確定します。
+  cancel_policy: 前日まで無料／当日キャンセルは1,000円
+  payment: 現金・クレジット・交通系IC
+  parking: 近隣コインPをご利用ください（提携なし）
+  notes: ベビーカーOK・英語対応可（簡単な会話）
